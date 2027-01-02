@@ -187,6 +187,30 @@ pre{
   color:#222;
   opacity:0.85;
 }
+  .control-grid { gap: 10px; }
+  .control-settings {
+    display: grid;
+    align-content: start;
+    gap: 7px;
+    min-width: 0;
+    background: #f7f8fa;
+    border: 1px solid var(--card-brd);
+    border-radius: 8px;
+    padding: 8px;
+  }
+  .control-settings strong { font-size: 12px; }
+  .control-settings label {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    font-size: 11px;
+  }
+  .control-settings label[hidden] { display: none; }
+  .control-settings input, .control-settings select { box-sizing: border-box; width: 100%; }
+  @media (max-width: 440px) {
+    .control-grid { gap: 5px; }
+    .control-settings { padding: 5px; }
+  }
 </style>
 </head>
 
@@ -194,7 +218,7 @@ pre{
 
 <h1>MX Control Surface — Config</h1>
 <p class="hint">
-  Настройка MIDI CC без перепрошивки. Нумерация в UI соответствует физическому расположению.
+  Настройка MIDI CC и HUI. Элементы расположены как на корпусе.
 </p>
 
 <div class="topbar">
@@ -208,10 +232,11 @@ pre{
 
 <div class="grid2">
   <div class="card">
-    <h3>MIDI Channel</h3>
+    <h3>Общий канал MIDI CC</h3>
     <div class="row">
       <div class="lbl">CH</div>
-      <select id="midiCh"></select>
+      <select id="midiCh" aria-label="Общий канал MIDI CC"></select>
+      <button id="setAllChannels" type="button">На все элементы</button>
     </div>
 
     <div class="hr"></div>
@@ -237,34 +262,19 @@ pre{
   <div class="card">
     <h3>Log</h3>
     <pre id="log"></pre>
-    <div class="small">WebSerial: Chrome/Edge. После Connect жми Read.</div>
+    <div class="small" id="deviceStatus">Web Serial · Chrome / Edge</div>
   </div>
 </div>
 
 <div class="grid2" style="margin-top:10px">
-  <div class="card">
-    <h3>Potentiometers</h3>
-    <div class="gridPots">
-      <div class="cell p0"><div class="lbl">P0</div><input id="uiP0" type="number" min="0" max="127"></div>
-      <div class="cell p1"><div class="lbl">P1</div><input id="uiP1" type="number" min="0" max="127"></div>
-      <div class="cell p2"><div class="lbl">P2</div><input id="uiP2" type="number" min="0" max="127"></div>
-      <div class="cell p3"><div class="lbl">P3</div><input id="uiP3" type="number" min="0" max="127"></div>
-      <div class="cell p4"><div class="lbl">P4</div><input id="uiP4" type="number" min="0" max="127"></div>
-    </div>
-    <div class="small" style="margin-top:8px">CC: 0–127 · избегай CC1/7/10/64 если не нужно</div>
-  </div>
-
-  <div class="card">
-    <h3>Buttons</h3>
-    <div class="gridBtns">
-      <div class="cell"><div class="lbl">B0</div><input id="uiB0" type="number" min="0" max="127"></div>
-      <div class="cell"><div class="lbl">B1</div><input id="uiB1" type="number" min="0" max="127"></div>
-      <div class="cell"><div class="lbl">B2</div><input id="uiB2" type="number" min="0" max="127"></div>
-      <div class="cell"><div class="lbl">B3</div><input id="uiB3" type="number" min="0" max="127"></div>
-      <div class="cell"><div class="lbl">B4</div><input id="uiB4" type="number" min="0" max="127"></div>
-      <div class="cell"><div class="lbl">B5</div><input id="uiB5" type="number" min="0" max="127"></div>
-    </div>
-  </div>
+  <section class="card">
+    <h3>Потенциометры</h3>
+    <div id="potSettings" class="control-grid gridPots"></div>
+  </section>
+  <section class="card">
+    <h3>Кнопки</h3>
+    <div id="buttonSettings" class="control-grid gridBtns"></div>
+  </section>
 </div>
 
 <div class="footer">
@@ -305,6 +315,64 @@ pre{
  */
 const POT_UI_TO_DEV = [1, 3, 2, 0, 4];
 const BTN_UI_TO_DEV = [0, 2, 1, 3, 4, 5];
+const HUI_BUTTONS = {
+  CC: "MIDI CC", STOP: "HUI Stop", PLAY: "HUI Play", REC: "HUI Rec",
+  REW: "HUI Rewind", FF: "HUI Fast Forward"
+};
+const HUI_FADERS = {CC: "MIDI CC"};
+for (let i = 1; i <= 8; i++) HUI_FADERS[i] = `HUI Fader ${i}`;
+const CHANNELS = Object.fromEntries(Array.from({length:16}, (_, i) => [i + 1, String(i + 1)]));
+const BUTTON_MODES = {MOMENTARY: "Momentary", TOGGLE: "Toggle"};
+
+function selectOptions(select, options){
+  for (const [value, label] of Object.entries(options).sort(([a], [b]) => a === "CC" ? -1 : b === "CC" ? 1 : 0)){
+    select.add(new Option(label, value));
+  }
+}
+
+function makeControls(parent, kind, count, assignments){
+  for (let i = 0; i < count; i++){
+    const card = document.createElement("div");
+    card.className = `control-settings ${kind === "P" ? `p${i}` : ""}`;
+    const name = document.createElement("strong");
+    name.textContent = `${kind}${i}`;
+    card.append(name);
+    function field(label, id, options){
+      const row = document.createElement("label");
+      row.id = `${id}Row`;
+      row.append(label);
+      const input = document.createElement(options ? "select" : "input");
+      input.id = id;
+      input.setAttribute("aria-label", `${kind}${i} ${label}`);
+      if (options) selectOptions(input, options);
+      else { input.type = "number"; input.min = "0"; input.max = "127"; }
+      input.addEventListener("change", () => { updateControlFields(); autosave(); });
+      row.append(input);
+      card.append(row);
+    }
+    field("Назначение", `action${kind}${i}`, assignments);
+    field("Канал", `channel${kind}${i}`, CHANNELS);
+    field("CC", `ui${kind}${i}`);
+    if (kind === "B") field("Режим", `modeB${i}`, BUTTON_MODES);
+    parent.append(card);
+  }
+}
+
+let supportsAssignments = null;
+function updateControlFields(){
+  const advanced = supportsAssignments !== false;
+  for (const [kind, count] of [["P",5],["B",6]]){
+    for (let i = 0; i < count; i++){
+      const assignment = el(`action${kind}${i}`);
+      const isCC = !advanced || assignment.value === "CC";
+      el(`action${kind}${i}Row`).hidden = !advanced;
+      el(`channel${kind}${i}Row`).hidden = !advanced || !isCC;
+      el(`ui${kind}${i}Row`).hidden = !isCC;
+      if (kind === "B") el(`modeB${i}Row`).hidden = !advanced || !isCC;
+    }
+  }
+}
+
 
 const LS_KEY_CURRENT = "mx3_current_ui_cfg_v1";
 const LS_KEY_PRESET_A = "mx3_preset_A_v1";
@@ -335,18 +403,40 @@ function clampCh(n){
 
 function uiGet(){
   return {
-    version: 1,
+    version: 2,
     midiChannel: clampCh(+el("midiCh").value),
-    pots: [0,1,2,3,4].map(i => clamp127(+el(`uiP${i}`).value)),
-    btns: [0,1,2,3,4,5].map(i => clamp127(+el(`uiB${i}`).value)),
+    pots: POT_UI_TO_DEV.map((_,i) => clamp127(+el(`uiP${i}`).value)),
+    btns: BTN_UI_TO_DEV.map((_,i) => clamp127(+el(`uiB${i}`).value)),
+    potChannels: POT_UI_TO_DEV.map((_,i) => clampCh(+el(`channelP${i}`).value)),
+    btnChannels: BTN_UI_TO_DEV.map((_,i) => clampCh(+el(`channelB${i}`).value)),
+    faders: POT_UI_TO_DEV.map((_,i) => el(`actionP${i}`).value),
+    actions: BTN_UI_TO_DEV.map((_,i) => el(`actionB${i}`).value),
+    modes: BTN_UI_TO_DEV.map((_,i) => el(`modeB${i}`).value)
   };
 }
 
 function uiSet(cfg){
   if (!cfg) return;
   if (cfg.midiChannel != null) el("midiCh").value = clampCh(+cfg.midiChannel);
-  if (Array.isArray(cfg.pots)) for (let i=0;i<5;i++) el(`uiP${i}`).value = clamp127(+cfg.pots[i]);
-  if (Array.isArray(cfg.btns)) for (let i=0;i<6;i++) el(`uiB${i}`).value = clamp127(+cfg.btns[i]);
+  for (const [kind, count, values, channels, assignments, options] of [
+    ["P", 5, cfg.pots, cfg.potChannels, cfg.faders, HUI_FADERS],
+    ["B", 6, cfg.btns, cfg.btnChannels, cfg.actions, HUI_BUTTONS]
+  ]){
+    for (let i = 0; i < count; i++){
+      if (Array.isArray(values)) el(`ui${kind}${i}`).value = clamp127(+values[i]);
+      if (channels?.[i] != null || cfg.midiChannel != null){
+        el(`channel${kind}${i}`).value = clampCh(+(channels?.[i] ?? cfg.midiChannel));
+      }
+      if (Array.isArray(assignments)){
+        const value = String(assignments[i]);
+        el(`action${kind}${i}`).value = Object.hasOwn(options, value) ? value : "CC";
+      }
+      if (kind === "B" && Array.isArray(cfg.modes)){
+        el(`modeB${i}`).value = cfg.modes[i] === "TOGGLE" ? "TOGGLE" : "MOMENTARY";
+      }
+    }
+  }
+  updateControlFields();
   autosave();
 }
 
@@ -372,12 +462,12 @@ let rxBuf = "";
 let onLine = null;
 
 function setConnectedUI(yes){
-  el("btnConnect").disabled = yes;
-  el("btnDisconnect").disabled = !yes;
-  el("btnRead").disabled = !yes;
-  el("btnApply").disabled = !yes;
-  el("btnSave").disabled = !yes;
-  el("btnReadSave").disabled = !yes;
+  el("btnConnect").disabled = yes || busy;
+  el("btnDisconnect").disabled = !yes || busy;
+  el("btnRead").disabled = !yes || busy;
+  el("btnApply").disabled = !yes || busy || supportsAssignments === null;
+  el("btnSave").disabled = !yes || busy || supportsAssignments === null;
+  el("btnReadSave").disabled = !yes || busy;
 }
 
 async function connect(){
@@ -385,15 +475,17 @@ async function connect(){
     alert("WebSerial недоступен. Используй Chrome/Edge.");
     return;
   }
-  port = await navigator.serial.requestPort({});
-  await port.open({ baudRate: 115200 });
+  const chosen = await navigator.serial.requestPort({});
+  await chosen.open({ baudRate: 115200 });
+  port = chosen;
+  rxBuf = "";
 
   writer = port.writable.getWriter();
   reader = port.readable.getReader();
 
   setConnectedUI(true);
   log("Connected.");
-  startReadLoop();
+  startReadLoop().catch(error => log(`Serial: ${error.message}`));
 }
 
 async function disconnect(){
@@ -404,6 +496,9 @@ async function disconnect(){
     if (port) { await port.close(); }
   } finally {
     port = null; reader = null; writer = null;
+    supportsAssignments = null;
+    el("deviceStatus").textContent = "Web Serial · Chrome / Edge";
+    updateControlFields();
     setConnectedUI(false);
     log("Disconnected.");
   }
@@ -431,77 +526,108 @@ async function writeLine(s){
   if (!writer) throw new Error("Not connected");
   await writer.write(new TextEncoder().encode(s + "\n"));
 }
-async function writeLines(lines){
-  for (const l of lines) await writeLine(l);
-}
-
-// ===== Protocol helpers =====
-async function readDeviceConfig(){
-  const dev = { midiChannel: 1, pots: Array(5).fill(0), btns: Array(6).fill(0) };
-  const timeoutMs = 1400;
-
-  return await new Promise(async (resolve, reject)=>{
-    const timer = setTimeout(()=>{
-      onLine = null;
-      reject(new Error("Timeout waiting for device response"));
-    }, timeoutMs);
-
-    onLine = (line)=>{
-      if (line.startsWith("CH=")){
-        dev.midiChannel = clampCh(parseInt(line.slice(3),10));
-      } else if (/^P[0-4]=/.test(line)){
-        const i = parseInt(line[1],10);
-        const v = parseInt(line.split("=")[1],10);
-        dev.pots[i] = clamp127(v);
-      } else if (/^B[0-5]=/.test(line)){
-        const i = parseInt(line[1],10);
-        const v = parseInt(line.split("=")[1],10);
-        dev.btns[i] = clamp127(v);
-      } else if (line === "OK"){
-        clearTimeout(timer);
-        onLine = null;
-        resolve(dev);
-      }
-    };
-
-    try{
-      await writeLine("GET");
-    }catch(e){
+function exchange(command, onReply){
+  return new Promise((resolve, reject) => {
+    function finish(error, value){
       clearTimeout(timer);
       onLine = null;
-      reject(e);
+      if (error) reject(error);
+      else resolve(value);
     }
+    const timer = setTimeout(() => finish(new Error(`Нет ответа на ${command}`)), 1800);
+    onLine = line => {
+      if (line.startsWith("ERR")) finish(new Error(`${command}: ${line}`));
+      else if (onReply(line)) finish(null);
+    };
+    writeLine(command).catch(finish);
   });
 }
 
-function fillUiFromDevice(devCfg){
-  el("midiCh").value = clampCh(devCfg.midiChannel);
-  for (let ui=0; ui<5; ui++){
-    const dev = POT_UI_TO_DEV[ui];
-    el(`uiP${ui}`).value = devCfg.pots[dev];
+async function readDeviceConfig(){
+  const dev = {midiChannel:1, pots:[], btns:[], potChannels:[], btnChannels:[], faders:[], actions:[], modes:[]};
+  let inConfig = false;
+  await exchange("GET", line => {
+    if (line === "CONFIG") { inConfig = true; return false; }
+    if (!inConfig) return false;
+    if (line === "OK") return true;
+    const [key, value] = line.split("=");
+    if (key === "CH") dev.midiChannel = clampCh(Number(value));
+    else if (key === "CAP") dev.capability = Number(value);
+    else {
+      const match = /^(PC|BC|P|B|F|H|T)([0-5])$/.exec(key);
+      if (match){
+        const field = {PC:"potChannels", BC:"btnChannels", P:"pots", B:"btns", F:"faders", H:"actions", T:"modes"}[match[1]];
+        const type = match[1];
+        if (type === "F") dev[field][Number(match[2])] = value === "OFF" ? "CC" : value;
+        else dev[field][Number(match[2])] = type === "H" || type === "T" ? value : Number(value);
+      }
+    }
+    return false;
+  });
+  return dev;
+}
+
+function toUiConfig(dev){
+  const config = {
+    version: dev.capability >= 2 ? 2 : 1,
+    midiChannel: dev.midiChannel,
+    pots: POT_UI_TO_DEV.map(i => dev.pots[i]),
+    btns: BTN_UI_TO_DEV.map(i => dev.btns[i])
+  };
+  if (dev.capability >= 2){
+    config.potChannels = POT_UI_TO_DEV.map(i => dev.potChannels[i]);
+    config.btnChannels = BTN_UI_TO_DEV.map(i => dev.btnChannels[i]);
+    config.faders = POT_UI_TO_DEV.map(i => dev.faders[i]);
+    config.actions = BTN_UI_TO_DEV.map(i => dev.actions[i]);
+    config.modes = BTN_UI_TO_DEV.map(i => dev.modes[i]);
   }
-  for (let ui=0; ui<6; ui++){
-    const dev = BTN_UI_TO_DEV[ui];
-    el(`uiB${ui}`).value = devCfg.btns[dev];
-  }
-  autosave();
+  return config;
+}
+
+function fillUiFromDevice(dev){
+  supportsAssignments = dev.capability >= 2;
+  el("deviceStatus").textContent = supportsAssignments ? "XIAO · MIDI CC + HUI" : "XIAO · MIDI CC · ранняя прошивка";
+  uiSet(toUiConfig(dev));
 }
 
 function buildSetCommandsFromUi(){
-  const lines = [];
-  lines.push(`SET CH ${clampCh(+el("midiCh").value)}`);
-
-  for (let ui=0; ui<5; ui++){
-    const dev = POT_UI_TO_DEV[ui];
-    const v = clamp127(+el(`uiP${ui}`).value);
-    lines.push(`SET P${dev} ${v}`);
+  const cfg = uiGet();
+  const lines = [`SET CH ${cfg.midiChannel}`];
+  if (supportsAssignments){
+    const assigned = cfg.faders.filter(value => value !== "CC");
+    if (new Set(assigned).size !== assigned.length) throw new Error("Назначь каждому HUI-фейдеру только одну ручку.");
+    const faders = Array(5).fill("-");
+    POT_UI_TO_DEV.forEach((dev, ui) => {
+      if (cfg.faders[ui] !== "CC") faders[dev] = cfg.faders[ui];
+    });
+    lines.push(`SET FADERS ${faders.join("")}`);
   }
-  for (let ui=0; ui<6; ui++){
-    const dev = BTN_UI_TO_DEV[ui];
-    const v = clamp127(+el(`uiB${ui}`).value);
-    lines.push(`SET B${dev} ${v}`);
-  }
+  POT_UI_TO_DEV.forEach((dev,ui) => {
+    lines.push(`SET P${dev} ${cfg.pots[ui]}`);
+    if (supportsAssignments) lines.push(`SET PC${dev} ${cfg.potChannels[ui]}`);
+  });
+  BTN_UI_TO_DEV.forEach((dev,ui) => {
+    lines.push(`SET B${dev} ${cfg.btns[ui]}`);
+    if (supportsAssignments){
+      lines.push(`SET BC${dev} ${cfg.btnChannels[ui]}`, `SET H${dev} ${cfg.actions[ui]}`, `SET T${dev} ${cfg.modes[ui]}`);
+    }
+  });
   return lines;
+}
+
+async function applySettings(save){
+  for (const command of buildSetCommandsFromUi()) await exchange(command, line => line === "OK");
+  if (save) await exchange("SAVE", line => line === "OK SAVED");
+}
+
+let busy = false;
+async function deviceAction(action){
+  if (busy) return;
+  busy = true;
+  setConnectedUI(Boolean(port));
+  try { await action(); }
+  catch (error) { log(error.message); }
+  finally { busy = false; setConnectedUI(Boolean(port)); }
 }
 
 // ===== Presets & files =====
@@ -543,84 +669,49 @@ async function importJsonFile(file){
 }
 
 async function readAndSaveAsFile(){
-  const devCfg = await readDeviceConfig();
-  const uiCfg = {
-    version: 1,
-    midiChannel: devCfg.midiChannel,
-    pots: [],
-    btns: [],
-    exportedAt: new Date().toISOString(),
-    note: "UI numbering (Desired layout). Device indices are mapped automatically on Apply."
-  };
-  for (let ui=0; ui<5; ui++){
-    uiCfg.pots[ui] = devCfg.pots[POT_UI_TO_DEV[ui]];
-  }
-  for (let ui=0; ui<6; ui++){
-    uiCfg.btns[ui] = devCfg.btns[BTN_UI_TO_DEV[ui]];
-  }
-  downloadText(`mx3-from-device-${Date.now()}.json`, JSON.stringify(uiCfg, null, 2));
-  log("Read → saved as file.");
+  const cfg = toUiConfig(await readDeviceConfig());
+  cfg.exportedAt = new Date().toISOString();
+  downloadText(`xiao-config-${Date.now()}.json`, JSON.stringify(cfg, null, 2));
+  log("Настройки считаны и экспортированы.");
 }
 
 // ===== init =====
 (function init(){
-  for (let i=1;i<=16;i++){
-    const opt = document.createElement("option");
-    opt.value = i;
-    opt.textContent = String(i);
-    el("midiCh").appendChild(opt);
-  }
+  selectOptions(el("midiCh"), CHANNELS);
+  makeControls(el("potSettings"), "P", 5, HUI_FADERS);
+  makeControls(el("buttonSettings"), "B", 6, HUI_BUTTONS);
   el("midiCh").value = 1;
-
-  // defaults
-  for (let i=0;i<5;i++) el(`uiP${i}`).value = 20 + i;
-  for (let i=0;i<6;i++) el(`uiB${i}`).value = 40 + i;
-
-  // autosave hooks
-  const ids = ["midiCh","uiP0","uiP1","uiP2","uiP3","uiP4","uiB0","uiB1","uiB2","uiB3","uiB4","uiB5"];
-  ids.forEach(id=>{
-    el(id).addEventListener("input", autosave);
-    el(id).addEventListener("change", autosave);
-  });
-
+  POT_UI_TO_DEV.forEach((dev,i) => { el(`uiP${i}`).value = 20 + dev; });
+  BTN_UI_TO_DEV.forEach((dev,i) => { el(`uiB${i}`).value = 40 + dev; });
+  el("midiCh").onchange = autosave;
+  el("setAllChannels").onclick = () => {
+    for (const [kind,count] of [["P",5],["B",6]]){
+      for (let i = 0; i < count; i++) el(`channel${kind}${i}`).value = el("midiCh").value;
+    }
+    autosave();
+  };
   loadAutosave();
+  updateControlFields();
   setConnectedUI(false);
 
-  el("btnConnect").onclick = async ()=>{ try{ await connect(); }catch(e){ log("Connect error: "+e.message); } };
-  el("btnDisconnect").onclick = async ()=>{ try{ await disconnect(); }catch(e){ log("Disconnect error: "+e.message); } };
-
-  el("btnRead").onclick = async ()=>{
-    try{
-      log("Reading from device...");
-      const devCfg = await readDeviceConfig();
-      fillUiFromDevice(devCfg);
-      log("Read OK.");
-    }catch(e){ log("Read error: " + e.message); }
-  };
-
-  el("btnApply").onclick = async ()=>{
-    try{
-      log("Apply → device (RAM)...");
-      await writeLines(buildSetCommandsFromUi());
-      log("Apply OK.");
-    }catch(e){ log("Apply error: " + e.message); }
-  };
-
-  el("btnSave").onclick = async ()=>{
-    try{
-      log("Saving to device (Flash)...");
-      await writeLines(buildSetCommandsFromUi());
-      await writeLine("SAVE");
-      log("Save OK.");
-    }catch(e){ log("Save error: " + e.message); }
-  };
-
-  el("btnReadSave").onclick = async ()=>{
-    try{
-      log("Read → Save file...");
-      await readAndSaveAsFile();
-    }catch(e){ log("Read→Save error: " + e.message); }
-  };
+  el("btnConnect").onclick = () => deviceAction(async () => {
+    await connect();
+    if (port) fillUiFromDevice(await readDeviceConfig());
+  });
+  el("btnDisconnect").onclick = () => deviceAction(disconnect);
+  el("btnRead").onclick = () => deviceAction(async () => {
+    fillUiFromDevice(await readDeviceConfig());
+    log("Настройки считаны.");
+  });
+  el("btnApply").onclick = () => deviceAction(async () => {
+    await applySettings(false);
+    log("Настройки применены.");
+  });
+  el("btnSave").onclick = () => deviceAction(async () => {
+    await applySettings(true);
+    log("Настройки сохранены на контроллере.");
+  });
+  el("btnReadSave").onclick = () => deviceAction(readAndSaveAsFile);
 
   // presets
   el("saveA").onclick = ()=>savePreset(LS_KEY_PRESET_A);
