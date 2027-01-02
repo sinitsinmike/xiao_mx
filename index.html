@@ -321,6 +321,17 @@ const HUI_BUTTONS = {
 };
 const HUI_FADERS = {CC: "MIDI CC"};
 for (let i = 1; i <= 8; i++) HUI_FADERS[i] = `HUI Fader ${i}`;
+const MIXER_BUTTONS = {
+  BANK_LEFT: "HUI Bank Left", BANK_RIGHT: "HUI Bank Right",
+  LOOP: "HUI Loop", RTZ: "HUI Return to Zero", END: "HUI Go to End"
+};
+for (const [action, label] of [["MUTE", "Mute"], ["SOLO", "Solo"], ["SELECT", "Select"], ["ARM", "Record Arm"]]){
+  for (let i = 1; i <= 8; i++) MIXER_BUTTONS[`${action}${i}`] = `HUI ${label} ${i}`;
+}
+const PAN_ASSIGNMENTS = {};
+for (let i = 1; i <= 8; i++) PAN_ASSIGNMENTS[`PAN${i}`] = `HUI Pan ${i}`;
+Object.assign(HUI_BUTTONS, MIXER_BUTTONS);
+Object.assign(HUI_FADERS, PAN_ASSIGNMENTS);
 const CHANNELS = Object.fromEntries(Array.from({length:16}, (_, i) => [i + 1, String(i + 1)]));
 const BUTTON_MODES = {MOMENTARY: "Momentary", TOGGLE: "Toggle"};
 
@@ -359,11 +370,16 @@ function makeControls(parent, kind, count, assignments){
 }
 
 let supportsAssignments = null;
+let supportsMixer = null;
 function updateControlFields(){
   const advanced = supportsAssignments !== false;
   for (const [kind, count] of [["P",5],["B",6]]){
     for (let i = 0; i < count; i++){
       const assignment = el(`action${kind}${i}`);
+      const additions = kind === "P" ? PAN_ASSIGNMENTS : MIXER_BUTTONS;
+      for (const option of assignment.options){
+        option.hidden = option.disabled = supportsMixer === false && Object.hasOwn(additions, option.value);
+      }
       const isCC = !advanced || assignment.value === "CC";
       el(`action${kind}${i}Row`).hidden = !advanced;
       el(`channel${kind}${i}Row`).hidden = !advanced || !isCC;
@@ -497,6 +513,7 @@ async function disconnect(){
   } finally {
     port = null; reader = null; writer = null;
     supportsAssignments = null;
+    supportsMixer = null;
     el("deviceStatus").textContent = "Web Serial · Chrome / Edge";
     updateControlFields();
     setConnectedUI(false);
@@ -586,6 +603,7 @@ function toUiConfig(dev){
 
 function fillUiFromDevice(dev){
   supportsAssignments = dev.capability >= 2;
+  supportsMixer = dev.capability >= 3;
   el("deviceStatus").textContent = supportsAssignments ? "XIAO · MIDI CC + HUI" : "XIAO · MIDI CC · ранняя прошивка";
   uiSet(toUiConfig(dev));
 }
@@ -595,10 +613,17 @@ function buildSetCommandsFromUi(){
   const lines = [`SET CH ${cfg.midiChannel}`];
   if (supportsAssignments){
     const assigned = cfg.faders.filter(value => value !== "CC");
-    if (new Set(assigned).size !== assigned.length) throw new Error("Назначь каждому HUI-фейдеру только одну ручку.");
+    if (new Set(assigned).size !== assigned.length) throw new Error("У каждого Fader или Pan должна быть только одна ручка.");
+    if (!supportsMixer &&
+        (assigned.some(value => Object.hasOwn(PAN_ASSIGNMENTS, value)) ||
+         cfg.actions.some(value => Object.hasOwn(MIXER_BUTTONS, value)))){
+      throw new Error("Для этих назначений нужна новая прошивка XIAO.");
+    }
     const faders = Array(5).fill("-");
     POT_UI_TO_DEV.forEach((dev, ui) => {
-      if (cfg.faders[ui] !== "CC") faders[dev] = cfg.faders[ui];
+      const assignment = cfg.faders[ui];
+      if (assignment.startsWith("PAN")) faders[dev] = "ABCDEFGH"[Number(assignment.slice(3)) - 1];
+      else if (assignment !== "CC") faders[dev] = assignment;
     });
     lines.push(`SET FADERS ${faders.join("")}`);
   }
